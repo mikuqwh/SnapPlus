@@ -493,15 +493,16 @@ class RecorderService : IRecorderService.Stub() {
             private set
 
         init {
-            val widest = minOf(MAX_WIDTH, screenWidth)
+            val preset=VideoPreset.forRate(rate)
+            val widest=minOf(screenWidth,(preset.width.toLong()*screenWidth/minOf(screenWidth,screenHeight)).toInt())
             var chosen: Triple<MediaCodec, Int, Int>? = null
             var failure: Exception? = null
-            for (wanted in listOf(widest, 720, 540, 480).filter { it <= widest }.distinct()) {
-                val w = wanted / 16 * 16
+            for (wanted in listOf(widest, widest/16*16, 1080, 720, 540, 480).filter { it <= widest }.distinct()) {
+                val w = wanted / 2 * 2
                 val h = (screenHeight.toLong() * w / screenWidth).toInt() / 16 * 16
                 val format = MediaFormat.createVideoFormat(MIME, w, h).apply {
                     setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                    setInteger(MediaFormat.KEY_BIT_RATE, 8_000_000)
+                    setInteger(MediaFormat.KEY_BIT_RATE, preset.mbps*1_000_000)
                     setInteger(MediaFormat.KEY_FRAME_RATE, rate)
                     setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
                 }
@@ -597,13 +598,12 @@ class RecorderService : IRecorderService.Stub() {
 
         private companion object {
             const val MIME = "video/avc"
-            const val MAX_WIDTH = 1080
-        }
+            }
     }
 
     companion object {
         /** Bump whenever this file changes; Shizuku keeps the old helper across app updates otherwise. */
-        const val HELPER_VERSION = 2
+        const val HELPER_VERSION = 3
 
         private const val TAG = "SecureSnap"
         /** Free memory to leave for the phone. Provisional: measured on one 11 GB phone only. */

@@ -1,0 +1,9 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/pin_widget" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:background="@drawable/widget_bg_on" android:gravity="center" android:orientation="vertical"
+    android:contentDescription="SnapPlus 自定义贴图">
+    <ImageView android:layout_width="25dp" android:layout_height="25dp" android:src="@drawable/ic_pin_photo"
+        android:tint="@color/widget_icon" android:importantForAccessibility="no"/>
+    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="贴图"
+        android:maxLines="1" android:textSize="12sp" android:textColor="@color/widget_text" android:textStyle="bold"/>
+</LinearLayout>

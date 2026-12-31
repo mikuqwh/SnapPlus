@@ -23,8 +23,8 @@ android {
         applicationId = "app.mikun.snapplus"
         minSdk = 31
         targetSdk = 36
-        versionCode = 133
-        versionName = "1.3.3"
+        versionCode = 140
+        versionName = "1.4.0"
         // Conscrypt also ships 32-bit x86, which no phone uses.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }

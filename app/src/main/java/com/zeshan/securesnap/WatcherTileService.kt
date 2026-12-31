@@ -1,7 +1,6 @@
 package com.zeshan.securesnap
 
 import android.app.PendingIntent
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -11,7 +10,20 @@ import android.service.quicksettings.TileService
 /** Quick Settings tile that turns the watcher on or off. */
 class WatcherTileService : TileService() {
 
-    override fun onStartListening() = update()
+    override fun onStartListening() {
+        visible=this
+        LogcatWatcher.panelVisible(this)
+        update()
+    }
+
+    override fun onStopListening() {
+        if(visible===this)visible=null
+    }
+
+    override fun onDestroy() {
+        if(visible===this)visible=null
+        super.onDestroy()
+    }
 
     override fun onClick() {
         // Turned on but Shizuku isn't ready: close the shade and open where it can be fixed.
@@ -31,22 +43,40 @@ class WatcherTileService : TileService() {
 
     private fun update() {
         val tile = qsTile ?: return
-        tile.state = if (LogcatWatcher.isEnabled(this)) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
-        val label = watcherLabel(this)
-        tile.subtitle = label
-        tile.stateDescription = label
+        val enabled=LogcatWatcher.isEnabled(this)
+        val active=enabled && (LogcatWatcher.state==LogcatWatcher.State.Active ||
+            LogcatWatcher.state==LogcatWatcher.State.Sleeping)
+        tile.state = if (active) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+        val label=watcherLabel(this)
+        // ColorOS may omit secondary text. Show the real running state in the primary label.
+        tile.label=when{
+            !enabled -> "智能监听"
+            LogcatWatcher.interrupted(this) -> "点按恢复"
+            active -> label
+            else -> "等待连接"
+        }
+        tile.subtitle=if(enabled)"智能监听" else label
+        tile.contentDescription="SnapPlus 智能监听，"+label
+        tile.stateDescription=label
         tile.updateTile()
     }
 
     companion object {
-        fun refresh(context: Context) =
-            requestListeningState(context, ComponentName(context, WatcherTileService::class.java))
+        private var visible:WatcherTileService?=null
+        fun refresh(){
+            // Non-active tiles are already bound while the panel is open. Publish to the
+            // existing instance as soon as the foreground service and helper are ready.
+            visible?.let{service->runCatching{service.update()}}
+        }
     }
 }
 
 /** Short status shared by the tile and widget. */
 fun watcherLabel(context: Context): String = when {
     !LogcatWatcher.isEnabled(context) -> context.getString(R.string.status_off)
+    LogcatWatcher.interrupted(context) -> "点按恢复"
+    LogcatWatcher.state == LogcatWatcher.State.Sleeping -> "休眠中"
+    LogcatWatcher.state == LogcatWatcher.State.Active && LogcatWatcher.keysOnly -> "仅按键"
     LogcatWatcher.state == LogcatWatcher.State.Active -> context.getString(R.string.tile_watching)
     else -> context.getString(HelperAccess.text(R.string.tile_waiting))
 }

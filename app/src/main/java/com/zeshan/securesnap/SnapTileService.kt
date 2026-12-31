@@ -29,7 +29,7 @@ internal enum class CaptureMode(val title:String, val icon:Int, val art:Art, val
 
 /** Keep the old tile's component name so upgrades preserve its position. */
 class SnapTileService : TileService() {
-    override fun onStartListening(){ listening=this; update() }
+    override fun onStartListening(){ listening=this; LogcatWatcher.panelVisible(this); update() }
     override fun onStopListening(){ if(listening===this)listening=null }
     override fun onDestroy(){ if(listening===this) listening=null; super.onDestroy() }
 

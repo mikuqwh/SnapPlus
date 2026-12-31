@@ -38,8 +38,12 @@ object Recorder {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_FPS, DEFAULT_FPS)
             .takeIf { it in FPS_CHOICES } ?: DEFAULT_FPS
 
+    internal var profileChange by mutableStateOf(0)
+        private set
     fun setFps(context: Context, fps: Int) {
+        if(fps !in FPS_CHOICES)return
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_FPS, fps).apply()
+        profileChange++
     }
 
     /** Set by [stop] when the service has not come up yet. */

@@ -27,6 +27,11 @@ class TileModeActivity:ComponentActivity(){
         val component=runCatching { @Suppress("DEPRECATION")
             intent.getParcelableExtra<ComponentName>(Intent.EXTRA_COMPONENT_NAME)
         }.getOrNull()
+        if(component?.className==PinTileService::class.java.name){
+            startActivity(Intent(this,PinShortcutActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            finish()
+            return
+        }
         if(component?.className==WatcherTileService::class.java.name){
             startActivity(Intent(this,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             finish()

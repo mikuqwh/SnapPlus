@@ -7,14 +7,14 @@ interface ICaptureService {
     // a pipe that carries one PNG. Throws IllegalStateException with a reason on failure.
     ParcelFileDescriptor capture() = 2;
 
-    // Starts logcat as shell user and returns a pipe streaming matching lines.
-    ParcelFileDescriptor watchLogcat(String grepPattern) = 3;
+    // The owner token ties this session to the requesting process.
+    ParcelFileDescriptor watchLogcat(String grepPattern, IBinder owner, boolean keysOnly) = 3;
 
     // Returns true if the currently focused window has FLAG_SECURE set.
     boolean isTopWindowSecure() = 4;
 
     // Kills the logcat process started by watchLogcat, which ends its pipe.
-    void stopLogcat() = 5;
+    void stopLogcat(IBinder owner) = 5;
 
     // The same check as isTopWindowSecure, as "secure=<bool> ..." with the facts behind the answer.
     // A second line lists the visible windows, for the log.

@@ -33,14 +33,14 @@ import java.util.Locale
 import kotlin.math.*
 
 private fun Context.tell(s:String) = Toast.makeText(this,s,Toast.LENGTH_SHORT).show()
-private fun Activity.addTile(watch:Boolean){
-    val title=if(watch)"智能监听" else "SnapPlus"
+private fun Activity.addTile(watch:Boolean,pin:Boolean=false){
+    val title=if(pin)"自定义贴图" else if(watch)"智能监听" else "SnapPlus"
     val manual="请下拉控制中心，编辑磁贴并添加「$title」"
     if(Build.VERSION.SDK_INT<33) return tell(manual)
-    val service=if(watch)WatcherTileService::class.java else SnapTileService::class.java
+    val service=if(pin)PinTileService::class.java else if(watch)WatcherTileService::class.java else SnapTileService::class.java
     runCatching {
         getSystemService(StatusBarManager::class.java).requestAddTileService(
-            ComponentName(this,service),title, Icon.createWithResource(this,if(watch)R.drawable.ic_watch else R.drawable.ic_plus_capture),mainExecutor
+            ComponentName(this,service),title, Icon.createWithResource(this,if(pin)R.drawable.ic_pin_photo else if(watch)R.drawable.ic_watch else R.drawable.ic_plus_capture),mainExecutor
         ){ code -> tell(when(code){
             StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> "已添加「$title」"
             StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> "已在控制中心添加"
@@ -62,7 +62,15 @@ internal fun PlusApp(refreshKey:Int,theme:ThemeMode,onTheme:(ThemeMode)->Unit,on
     val names=listOf("SnapPlus","快捷操作","我的图库","设置")
     val icons=listOf(Art.Dash,Art.Bolt,Art.Photo,Art.Tune)
     val page=pager.currentPage
-    val shots=rememberCaptureItems(a)
+    var powerPage by rememberSaveable {mutableStateOf(false)}
+    val live=resumedNow()
+    val flags=batteryFlags(live)
+    var policy by remember{mutableStateOf(PowerPrefs.read(a))}
+    val galleryLive=page==2 && live && !powerPage
+    val shots=rememberCaptureItems(a,galleryLive)
+    LaunchedEffect(live,policy.dropCache){
+        if(!live && policy.dropCache)Thumbs.release()
+    }
     var viewer by rememberSaveable{mutableStateOf<Int?>(null)}
     var help by rememberSaveable{mutableStateOf(false)}
     var pending by rememberSaveable{mutableStateOf(false)}
@@ -73,6 +81,7 @@ internal fun PlusApp(refreshKey:Int,theme:ThemeMode,onTheme:(ThemeMode)->Unit,on
     var vibrate by rememberSaveable{mutableStateOf(p.getBoolean("vibrate",true))}
     var expressive by rememberSaveable { mutableStateOf(p.getBoolean("expressive",true)) }
     val animate=expressive && android.animation.ValueAnimator.areAnimatorsEnabled()
+    val motion=animate && !powerPage && live && !(policy.reduceMotion && (flags.saver || flags.low))
     val state=remember(refreshKey,HelperAccess.method,LogcatWatcher.state){SnapClient.status()}
     val ready=state==SnapClient.Status.Ready
     val watching=LogcatWatcher.state==LogcatWatcher.State.Active
@@ -107,14 +116,7 @@ internal fun PlusApp(refreshKey:Int,theme:ThemeMode,onTheme:(ThemeMode)->Unit,on
             else -> a.tell("无法返回上一屏，请从截图小窗长按贴图")
         }
     }
-    if(pinMenu)AlertDialog(onDismissRequest={pinMenu=false},title={Text("贴图",fontWeight=FontWeight.Bold)},text={
-        Column(Modifier.verticalScroll(rememberScrollState())){
-            Entry(Art.Crop,"截取区域贴图","返回上一屏，框选后贴到屏幕",click=::region)
-            HorizontalDivider(Modifier.padding(vertical=6.dp),color=palette.surfaceVariant)
-            Entry(Art.Photo,"从相册贴图","直接贴出完整图片"){pinMenu=false;pick()}
-            Entry(Art.Scan,"框选相册图片","只贴局部，不改原图"){pinMenu=false;pick(true)}
-        }
-    },confirmButton={TextButton(onClick={pinMenu=false}){Text("取消")}})
+    if(pinMenu)PinMenu({pinMenu=false},::region){part->pinMenu=false;pick(part)}
     fun flipPreview(){
         preview=if(allowed)!preview else true
         p.edit().putBoolean("preview",preview).apply()
@@ -160,7 +162,7 @@ internal fun PlusApp(refreshKey:Int,theme:ThemeMode,onTheme:(ThemeMode)->Unit,on
             runCatching{a.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:"+a.packageName)))}
                 .onFailure{pending=false;a.tell("请在系统设置中搜索悬浮窗")}
         }){Text("去设置")}},dismissButton={TextButton(onClick={ask=false}){Text("取消")}})
-    BackHandler(page!=0){go(0)}
+    BackHandler(page!=0 && !powerPage){go(0)}
     if(help)HelpDialog(Build.VERSION.SDK_INT<34){help=false}
     Box(Modifier.fillMaxSize().background(palette.background).systemBarsPadding().displayCutoutPadding(),contentAlignment=Alignment.TopCenter){
         Box(Modifier.fillMaxHeight().widthIn(max=600.dp).fillMaxWidth()){
@@ -195,12 +197,12 @@ internal fun PlusApp(refreshKey:Int,theme:ThemeMode,onTheme:(ThemeMode)->Unit,on
                         scaleY=1f-.035f*f
                     }
                     Box(mod){
-                        if(i==3) SettingsScreen(refreshKey,theme,onTheme,onChanged){go(0)}
+                        if(i==3) SettingsScreen(refreshKey,theme,onTheme,onChanged,{powerPage=true}){go(0)}
                         else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=16.dp)
                             .padding(top=6.dp,bottom=112.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
                             when(i){
                                 0 -> {
-                                    StatusPanel(watching,want,ready,state,authority,dest,::watch,::permit,animate && page==0)
+                                    StatusPanel(watching,want,ready,state,authority,dest,::watch,::permit,motion && page==0 && !pinMenu && !help && !ask && !modePicker)
                                     Numbers()
                                     Panel(pad=16) {
                                         LineTitle(Art.Timer,"手动截图")
@@ -256,6 +258,18 @@ internal fun PlusApp(refreshKey:Int,theme:ThemeMode,onTheme:(ThemeMode)->Unit,on
                                         Spacer(Modifier.height(6.dp))
                                         Entry(Art.Pulse,"智能监听","添加独立的监听开关"){a.addTile(true)}
                                     }
+                                    Panel(pad=16){
+                                        LineTitle(Art.Photo,"自定义贴图")
+                                        Text("在桌面或控制中心直接选照片、框选区域",Modifier.padding(vertical=8.dp),
+                                            fontSize=13.sp,color=palette.onSurfaceVariant)
+                                        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                            FilledTonalButton({a.requestPinWidget()},Modifier.weight(1f).heightIn(min=48.dp),
+                                                contentPadding=PaddingValues(horizontal=6.dp)){Text("添加桌面组件")}
+                                            FilledTonalButton({a.addTile(false,true)},Modifier.weight(1f).heightIn(min=48.dp),
+                                                contentPadding=PaddingValues(horizontal=6.dp)){Text("添加贴图磁贴")}
+                                        }
+                                    }
+                                    Panel(pad=14){Entry(Art.Bolt,"运行与功耗",policy.mode.title+" · 查看今日统计"){powerPage=true}}
                                     Panel(pad=16) {
                                         Entry(Art.Photo,"截图小窗",if(allowed)"拖动贴图，向左滑动关闭预览" else "开启后可预览、贴图和分享",allowed && preview,::flipPreview)
                                         HorizontalDivider(Modifier.padding(vertical=5.dp),color=palette.surfaceVariant)
@@ -282,12 +296,13 @@ internal fun PlusApp(refreshKey:Int,theme:ThemeMode,onTheme:(ThemeMode)->Unit,on
                                         LineTitle(Art.Video,"屏幕录制")
                                         Spacer(Modifier.height(10.dp))
                                         if(!ready)TextButton(onClick=::permit){Text("连接 $authority 后使用")}
+                                        RecordingProfiles()
                                         RecordButton(ready)
                                     }
                                 }
                                 2 -> {
                                     Panel(pad=16){Entry(Art.Folder,"自定义贴图","从上一屏框选，或选择相册图片"){pinMenu=true}}
-                                    Panel {RecentCaptures(shots,{viewer=it},{help=true},{a.tell(it)})}
+                                    if(galleryLive)Panel {RecentCaptures(shots,{viewer=it},{help=true},{a.tell(it)})}
                                 }
                             }
                         }
@@ -319,6 +334,9 @@ internal fun PlusApp(refreshKey:Int,theme:ThemeMode,onTheme:(ThemeMode)->Unit,on
             }
         }
     }
-    if(viewer!=null && shots.isNotEmpty())CaptureViewer(shots,viewer!!.coerceIn(0,shots.lastIndex),{viewer=null},{viewer=null;a.tell(it)})
+    if(viewer!=null && galleryLive && shots.isNotEmpty())CaptureViewer(shots,viewer!!.coerceIn(0,shots.lastIndex),{viewer=null},{viewer=null;a.tell(it)})
     LaunchedEffect(shots.size){if(shots.isEmpty())viewer=null}
+    AnimatedVisibility(powerPage,enter=slideInHorizontally{it/4}+fadeIn(),exit=slideOutHorizontally{it/4}+fadeOut()){
+        EnergyPage(policy,flags,live,{policy=it;PowerPrefs.write(a,it)}){powerPage=false}
+    }
 }

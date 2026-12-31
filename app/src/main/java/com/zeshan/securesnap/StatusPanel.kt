@@ -1,4 +1,7 @@
 package com.zeshan.securesnap
+
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
@@ -21,7 +24,8 @@ import kotlin.math.*
 @Composable
 internal fun StatusPanel(on:Boolean,wanted:Boolean,ready:Boolean,status:SnapClient.Status,access:String,dest:String,
     watch:()->Unit,authorize:()->Unit,animate:Boolean){
-    val running=on && animate
+    var visible by remember{mutableStateOf(false)}
+    val running=on && animate && visible
     val angle=if(running){
         rememberInfiniteTransition(label="监听中").animateFloat(
             initialValue=0f,targetValue=360f,
@@ -30,7 +34,9 @@ internal fun StatusPanel(on:Boolean,wanted:Boolean,ready:Boolean,status:SnapClie
     val k by animateFloatAsState(if(on)1f else 0f,spring(.77f,180f),label="petals")
     val cloud by animateColorAsState(if(on)palette.primaryContainer.copy(alpha=.72f) else palette.surfaceVariant,tween(400),label="surface")
     val label=when {
+        on && LogcatWatcher.keysOnly -> "仅按键"
         on -> "监听中"
+        wanted && LogcatWatcher.state==LogcatWatcher.State.Sleeping -> "休眠中"
         !ready -> if(status==SnapClient.Status.NeedsPermission)"待授权" else "未连接"
         wanted -> "启动中"
         else -> "未开启"
@@ -68,7 +74,7 @@ internal fun StatusPanel(on:Boolean,wanted:Boolean,ready:Boolean,status:SnapClie
                             Badge(if(ready)"已授权" else "去连接",ready)
                         }
                     }
-                    Box(Modifier.size(88.dp).semantics{contentDescription=hint}.press(hint,.88f,watch),contentAlignment=Alignment.Center){
+                    Box(Modifier.size(88.dp).onGloballyPositioned{visible=it.boundsInWindow().height>1}.semantics{contentDescription=hint}.press(hint,.88f,watch),contentAlignment=Alignment.Center){
                         Box(Modifier.size(74.dp).shadow(14.dp,CircleShape,spotColor=blue,ambientColor=blue).background(blue,CircleShape))
                         Petal(k,blue,Modifier.fillMaxSize().graphicsLayer{rotationZ=angle.value})
                         Crossfade(wanted,label="toggle"){Glyph(if(it)Art.Pause else Art.Play,32,f)}

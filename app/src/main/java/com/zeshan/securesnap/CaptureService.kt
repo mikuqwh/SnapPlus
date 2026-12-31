@@ -16,8 +16,9 @@ import kotlin.system.exitProcess
 class CaptureService : ICaptureService.Stub() {
 
     // One helper is shared by the watcher and manual captures, so only one logcat runs at a time.
-    @Volatile private var logcatProc: Process? = null
-    @Volatile private var keysProc: Process? = null
+    private var currentOwner: IBinder?=null
+    private var death: IBinder.DeathRecipient?=null
+    private var closeSession:(()->Unit)?=null
     @Volatile private var captureInfo = "none"
     @Volatile private var capturePath = "?"
     /** Whether Android says the picture held protected content, which also covers a protected view in a normal window. */
@@ -25,9 +26,7 @@ class CaptureService : ICaptureService.Stub() {
 
     override fun destroy() {
         // exitProcess does not reap children; logcat/getevent would keep running as shell.
-        stopLogcat()
-        runCatching { Runtime.getRuntime().exec(arrayOf("pkill", "-f", "logcat -v uid -T")).waitFor() }
-        runCatching { Runtime.getRuntime().exec(arrayOf("pkill", "-f", "getevent -l")).waitFor() }
+        stopLogcat(null)
         exitProcess(0)
     }
 
@@ -739,11 +738,8 @@ class CaptureService : ICaptureService.Stub() {
         text
     }.getOrNull()
 
-    override fun watchLogcat(grepPattern: String): ParcelFileDescriptor {
-        stopLogcat()
-        // These outlive their helper when the app is killed (e.g. during an update); clear those first.
-        runCatching { Runtime.getRuntime().exec(arrayOf("pkill", "-f", "logcat -v uid -T")).waitFor() }
-        runCatching { Runtime.getRuntime().exec(arrayOf("pkill", "-f", "getevent -l")).waitFor() }
+    @Synchronized override fun watchLogcat(grepPattern: String,owner:IBinder,keysOnly:Boolean): ParcelFileDescriptor {
+        stopLogcat(null)
         // Reliable pipe: a dead reader makes the writer throw instead of blocking forever.
         val pipe = ParcelFileDescriptor.createReliablePipe()
         val out = ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])
@@ -752,10 +748,15 @@ class CaptureService : ICaptureService.Stub() {
         val since = "%d.%03d".format(now / 1000, now % 1000)
         // All tags: each brand logs its screenshot under a different one. The app only sees SNAP_TRIGGER
         // lines. -v uid makes the emitter's uid part of each line so the app can reject third-party apps.
-        val logcat = Runtime.getRuntime().exec(arrayOf("logcat", "-v", "uid", "-T", since, "-e", grepPattern))
+        val logcat = if(keysOnly)null else try{
+            Runtime.getRuntime().exec(arrayOf("logcat", "-v", "uid", "-T", since, "-e", grepPattern))
+        }catch(e:Exception){pipe.forEach{it.close()};throw e}
         val keys = runCatching { Runtime.getRuntime().exec(arrayOf("getevent", "-l")) }.getOrNull()
-        logcatProc = logcat
-        keysProc = keys
+        if(logcat==null && keys==null){
+            pipe.forEach{it.close()}
+            throw IllegalStateException("无法使用按键监听")
+        }
+        val closed=java.util.concurrent.atomic.AtomicBoolean(false)
 
         var lastTrigger = 0L
         fun trigger(source: String, detail: String? = null) {
@@ -768,12 +769,22 @@ class CaptureService : ICaptureService.Stub() {
             }
         }
         fun finish() {
-            logcat.destroy()
+            if(!closed.compareAndSet(false,true))return
+            logcat?.destroy()
             keys?.destroy()
             try { out.close() } catch (_: Exception) {}
         }
+        currentOwner=owner
+        closeSession=::finish
+        val recipient=IBinder.DeathRecipient{ stopLogcat(owner) }
+        death=recipient
+        try{owner.linkToDeath(recipient,0)}catch(e:Exception){
+            stopLogcat(owner)
+            pipe[0].close()
+            throw e
+        }
 
-        thread(name = "logcat-watcher") {
+        if(logcat!=null)thread(name = "logcat-watcher") {
             val matcher = runCatching { Regex(grepPattern) }.getOrNull()
             try {
                 logcat.inputStream.bufferedReader().useLines { lines ->
@@ -847,7 +858,7 @@ class CaptureService : ICaptureService.Stub() {
                                 }
                                 // Fallback for brands whose log line we do not know. Most phones log the
                                 // screenshot within a second, and that line must stay the only trigger there.
-                                thread(name = "key-fallback", isDaemon = true) {
+                                if(keysOnly)trigger("keys") else thread(name = "key-fallback", isDaemon = true) {
                                     Thread.sleep(KEY_FALLBACK_MS)
                                     if (synchronized(out) { lastTrigger } < t) trigger("keys")
                                 }
@@ -855,17 +866,19 @@ class CaptureService : ICaptureService.Stub() {
                         }
                     }
                 } catch (_: Exception) {
-                }
+                } finally { if(keysOnly)finish() }
             }
         }
         return pipe[0]
     }
 
-    override fun stopLogcat() {
-        logcatProc?.destroy()
-        logcatProc = null
-        keysProc?.destroy()
-        keysProc = null
+    @Synchronized override fun stopLogcat(owner:IBinder?) {
+        if(owner!=null && currentOwner!=owner)return
+        death?.let { recipient->runCatching{currentOwner?.unlinkToDeath(recipient,0)} }
+        death=null
+        currentOwner=null
+        closeSession?.invoke()
+        closeSession=null
     }
 
     private fun allowProtected(builder: Any) {
@@ -900,7 +913,7 @@ class CaptureService : ICaptureService.Stub() {
         }
 
         /** Bump whenever this file changes; Shizuku keeps the old helper across app updates otherwise. */
-        const val HELPER_VERSION = 28
+        const val HELPER_VERSION = 29
 
         /** Normal captures answer in well under a second; HyperOS never answers for protected windows. */
         private const val QUICK_WAIT_MS = 3000L

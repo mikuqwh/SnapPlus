@@ -16,6 +16,11 @@ import kotlinx.coroutines.*
 import kotlin.math.*
 
 class SnapPlusApp: Application() {
+    override fun onTrimMemory(level:Int){
+        super.onTrimMemory(level)
+        if(level>=android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN &&
+            (level>android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN || PowerPrefs.read(this).dropCache))Thumbs.release()
+    }
     override fun onCreate() {
         super.onCreate()
         HelperAccess.init(this)
@@ -28,6 +33,7 @@ object PlusPrefs {
     fun prefs(c: Context) = c.getSharedPreferences("plus", Context.MODE_PRIVATE)
     var version by mutableIntStateOf(0)
     fun record(c: Context, source: String) {
+        if(source=="watcher") PowerStats.checkpoint(c,shot=true)
         val key = if(source=="watcher") "auto" else "manual"
         val p = prefs(c)
         p.edit().putInt(key, p.getInt(key,0)+1).putLong("last",System.currentTimeMillis()).apply()

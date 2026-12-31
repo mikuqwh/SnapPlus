@@ -315,18 +315,24 @@ internal fun HelpDialog(unsupported: Boolean, onDismiss: () -> Unit) {
 }
 
 @Composable
-internal fun rememberCaptureItems(context: Context): List<CaptureStore.Item> {
+internal fun rememberCaptureItems(context: Context,active:Boolean): List<CaptureStore.Item> {
     var items by remember { mutableStateOf<List<CaptureStore.Item>>(emptyList()) }
     val scope = rememberCoroutineScope()
-    DisposableEffect(context) {
-        var loading: Job? = null
-        fun refresh() {
-            // Only the newest listing may win; an older, slower one must not overwrite it.
-            loading?.cancel()
-            loading = scope.launch {
-                items = withContext(Dispatchers.IO) { CaptureStore.list(context) }
+    DisposableEffect(context,active) {
+        if(!active)return@DisposableEffect onDispose{}
+        val queue=kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+        val reader=scope.launch{
+            var first=true
+            for(signal in queue){
+                if(!first){
+                    delay(300)
+                    queue.tryReceive()
+                }
+                first=false
+                items=withContext(Dispatchers.IO){CaptureStore.list(context)}
             }
         }
+        fun refresh(){queue.trySend(Unit)}
 
         val galleryObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean) = refresh()
@@ -354,6 +360,8 @@ internal fun rememberCaptureItems(context: Context): List<CaptureStore.Item> {
 
         refresh()
         onDispose {
+            queue.close()
+            reader.cancel()
             context.contentResolver.unregisterContentObserver(galleryObserver)
             fileObserver.stopWatching()
         }
@@ -508,9 +516,17 @@ internal fun RecentCaptures(
                 }
             }
         } else {
-            var limit by remember { mutableStateOf(12) }
-            val shown = captures.take(limit)
-            if (captures.size > limit) TextButton(onClick = { limit += 12 }) { Text("显示更多") }
+            var index by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
+            val pages=(captures.size+11)/12
+            val current=index.coerceIn(0,pages-1)
+            val offset=current*12
+            val shown=captures.subList(offset,minOf(offset+12,captures.size))
+            if(pages>1) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,
+                verticalAlignment=Alignment.CenterVertically){
+                TextButton(onClick={index=current-1},enabled=current>0){Text("上一页")}
+                Text("${current+1} / $pages",fontSize=13.sp)
+                TextButton(onClick={index=current+1},enabled=current+1<pages){Text("下一页")}
+            }
             shown.chunked(2).forEach { row ->
                 Row(
                     Modifier.fillMaxWidth(),
@@ -524,7 +540,7 @@ internal fun RecentCaptures(
                             selecting = selecting,
                             selected = selected.contains(id),
                             onClick = {
-                                if (selecting) toggle(id) else onOpen(shown.indexOf(item))
+                                if (selecting) toggle(id) else onOpen(offset+shown.indexOf(item))
                             },
                             onLongClick = {
                                 if (!selecting) {
@@ -576,7 +592,7 @@ private fun CaptureCard(
     var thumb by remember(item.uri) { mutableStateOf<Bitmap?>(null) }
     var loaded by remember(item.uri) { mutableStateOf(false) }
     LaunchedEffect(item.uri) {
-        thumb = withContext(Dispatchers.IO) { CaptureStore.thumbnail(context, item.uri, 700, 1000) }
+        thumb = Thumbs.get(context,item)
         loaded = true
     }
     val time = captureTime(item.date)
@@ -1139,7 +1155,7 @@ private fun SetupRow(number: Int, step: SetupStep, highlighted: Boolean) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SettingsScreen(refreshKey: Int, theme: ThemeMode, onTheme: (ThemeMode) -> Unit, onChanged: () -> Unit, onBack: () -> Unit) {
+internal fun SettingsScreen(refreshKey: Int, theme: ThemeMode, onTheme: (ThemeMode) -> Unit, onChanged: () -> Unit, onEnergy:()->Unit, onBack: () -> Unit) {
     val context = LocalContext.current
     var showReport by rememberSaveable { mutableStateOf(false) }
     var storageMode by remember { mutableStateOf(CaptureStore.mode(context)) }
@@ -1189,6 +1205,7 @@ internal fun SettingsScreen(refreshKey: Int, theme: ThemeMode, onTheme: (ThemeMo
     }
 
     Box { Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal=16.dp).padding(top=6.dp,bottom=110.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+            Panel(pad=15){Entry(Art.Bolt,"运行与功耗","监听策略、今日统计与录屏画质",click=onEnergy)}
             androidx.compose.runtime.key(refreshKey,HelperAccess.method){SetupSection(HelperAccess.setupSteps(context, onChanged))}
 
             SettingsSection(stringResource(R.string.method_title)) {
@@ -1294,45 +1311,7 @@ internal fun SettingsScreen(refreshKey: Int, theme: ThemeMode, onTheme: (ThemeMo
 
             if (Recorder.supported()) {
                 SettingsSection(stringResource(R.string.settings_recording)) {
-                    var fps by remember { mutableStateOf(Recorder.fps(context)) }
-                    Text(stringResource(R.string.recording_fps), fontSize = 14.sp)
-                    Column(Modifier.selectableGroup()) {
-                        Recorder.FPS_CHOICES.forEach { choice ->
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 56.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .selectable(
-                                        selected = fps == choice,
-                                        onClick = {
-                                            Recorder.setFps(context, choice)
-                                            fps = choice
-                                        },
-                                        role = Role.RadioButton,
-                                    )
-                                    .padding(vertical = 8.dp),
-                                verticalAlignment = Alignment.Top,
-                            ) {
-                                RadioMark(selected = fps == choice)
-                                Spacer(Modifier.width(12.dp))
-                                Column {
-                                    Text(stringResource(R.string.fps_title, choice), fontWeight = FontWeight.Medium)
-                                    Text(
-                                        stringResource(
-                                            when (choice) {
-                                                15 -> R.string.fps_15_detail
-                                                20 -> R.string.fps_20_detail
-                                                else -> R.string.fps_30_detail
-                                            },
-                                        ),
-                                        fontSize = 13.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    RecordingProfiles()
                     Text(
                         stringResource(R.string.recording_note),
                         fontSize = 13.sp,

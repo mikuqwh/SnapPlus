@@ -6,6 +6,16 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import android.os.Binder
+import android.os.PowerManager
+import android.app.KeyguardManager
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.ServiceInfo
@@ -39,6 +49,20 @@ class LogcatWatcher : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var watchJob: Job? = null
     private var listening = false
+    private var plan:WatchPlan?=null
+    private var shotJob:Job?=null
+    @Volatile private var epoch=0L
+    @Volatile private var owner:IBinder?=null
+    @Volatile private var helper:ICaptureService?=null
+    private val pm by lazy{getSystemService(PowerManager::class.java)}
+    private val keyguard by lazy{getSystemService(KeyguardManager::class.java)}
+    private fun desired()=PowerPrefs.read(this).plan(pm.isInteractive,keyguard.isKeyguardLocked,pm.isPowerSaveMode)
+    private val powerReceiver=object:BroadcastReceiver(){
+        override fun onReceive(c:Context,i:Intent){
+            if(i.action==Intent.ACTION_SCREEN_OFF)shotJob?.cancel()
+            refresh()
+        }
+    }
     @Volatile private var capturing = false
     @Volatile private var lastRefusedAt = 0L
     @Volatile private var shadeFailure = 0L
@@ -64,6 +88,12 @@ class LogcatWatcher : Service() {
             return START_NOT_STICKY
         }
         if (!listening) {
+            ContextCompat.registerReceiver(this,powerReceiver,IntentFilter().apply{
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+                addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+            },ContextCompat.RECEIVER_NOT_EXPORTED)
             HelperAccess.addListener(accessChanged)
             instance = this
             listening = true
@@ -72,41 +102,84 @@ class LogcatWatcher : Service() {
         return START_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent:Intent?){
+        PowerStats.checkpoint(this)
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
-        if (listening) HelperAccess.removeListener(accessChanged)
+        if (listening) { unregisterReceiver(powerReceiver); HelperAccess.removeListener(accessChanged) }
         if (instance === this) instance = null
-        watchJob?.cancel()
-        watchJob = null
-        // Ends the logcat pipe in the helper, which unblocks the reader.
-        runCatching { SnapClient.service?.stopLogcat() }
+        suspendReader()
         scope.cancel()
         setState(this, State.Off)
         super.onDestroy()
     }
 
-    /** Starts watching when Shizuku is usable, otherwise shows the waiting state. */
-    private fun refresh() {
-        if (!isEnabled(this)) return
-        if (SnapClient.status() == SnapClient.Status.Ready) {
-            if (watchJob?.isActive != true) startWatching()
-        } else {
-            watchJob?.cancel()
-            watchJob = null
-            setState(this, State.Waiting)
+    private fun suspendReader(){
+        epoch++
+        watchJob?.cancel()
+        shotJob?.cancel()
+        watchJob=null;shotJob=null
+        val service=helper
+        val token=owner
+        helper=null;owner=null
+        plan=null
+        shadeFailure=0;lastRefusedAt=0
+        // A blocked pipe read cannot be cancelled by cancelling a coroutine alone.
+        if(service!=null && token!=null)cleanup.launch{
+            serial.withLock { runCatching{service.stopLogcat(token)} }
         }
     }
 
-    private fun startWatching() {
+    private fun refresh() {
+        if (!isEnabled(this)) return
+        val next=desired()
+        if(next==WatchPlan.SLEEP || SnapClient.status()!=SnapClient.Status.Ready){
+            val target=if(next==WatchPlan.SLEEP) State.Sleeping else State.Waiting
+            if(watchJob!=null)suspendReader()
+            setState(this,target)
+            return
+        }
+        if(plan==next && watchJob?.isActive==true)return
+        suspendReader()
+        plan=next
+        keysOnly=next==WatchPlan.KEYS
+        setState(this,State.Waiting)
+        startWatching(epoch,keysOnly)
+    }
+
+    private fun startWatching(generation:Long,lean:Boolean) {
         watchJob = scope.launch {
-            while (isActive && SnapClient.status() == SnapClient.Status.Ready) {
+            var failures=0
+            var retry=false
+            while (isActive && generation==epoch && SnapClient.status() == SnapClient.Status.Ready) {
+                val token=Binder()
+                var connectedAt=0L
+                var connection:ICaptureService?=null
                 try {
+                    if(retry)PowerStats.checkpoint(this@LogcatWatcher,retry=true)
                     val svc = SnapClient.connect(applicationContext)
-                    val pfd = withContext(Dispatchers.IO) { svc.watchLogcat(TRIGGER) }
+                    ensureActive()
+                    connection=svc
+                    owner=token
+                    helper=svc
+                    val pfd=withContext(Dispatchers.IO){
+                        serial.withLock{
+                            ensureActive()
+                            if(generation!=epoch)throw CancellationException()
+                            svc.watchLogcat(TRIGGER,token,lean)
+                        }
+                    }
+                    if(generation!=epoch){pfd.close();return@launch}
+                    connectedAt=SystemClock.elapsedRealtime()
                     setState(this@LogcatWatcher, State.Active)
                     Log.i(TAG, "Watching for screenshots")
                     withContext(Dispatchers.IO) {
                         ParcelFileDescriptor.AutoCloseInputStream(pfd).bufferedReader().useLines { lines ->
                             for (line in lines) {
+                                ensureActive()
+                                if(generation!=epoch)break
                                 if (line.startsWith("SNAP_REFUSED")) {
                                     // Our own helper logs the same line as shell when its capture fails.
                                     // Generic errors are informational only. Only the signed system
@@ -144,7 +217,11 @@ class LogcatWatcher : Service() {
                                     // result from the screenshot package. Cooldown suppresses its second trigger.
                                     val fromSystemCapture = source=="keys" || uid=="1000" || uid=="system" ||
                                         (uid!=null && parseUid(uid)?.let{it==colorScreenshotUid}==true)
-                                    scope.launch { onScreenshotDetected(svc,fromSystemCapture) }
+                                    scope.launch {
+                                        if(generation==epoch && !capturing && pm.isInteractive && !keyguard.isKeyguardLocked){
+                                            shotJob=launch{onScreenshotDetected(svc,fromSystemCapture)}
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -158,12 +235,20 @@ class LogcatWatcher : Service() {
                 } catch (e: Exception) {
                     Log.e(TAG, "watch error", e)
                     Diagnostics.log(applicationContext, "watcher error: ${e.javaClass.simpleName} ${e.message}")
+                } finally {
+                    withContext(NonCancellable+Dispatchers.IO){
+                        serial.withLock{runCatching{connection?.stopLogcat(token)}}
+                    }
+                    if(owner==token){owner=null;helper=null}
                 }
-                // The pipe ended: Shizuku stopped (the dead listener takes over) or the helper restarted.
+                ensureActive()
+                if(generation!=epoch)return@launch
                 setState(this@LogcatWatcher, State.Waiting)
-                delay(3000)
+                if(connectedAt!=0L && SystemClock.elapsedRealtime()-connectedAt>60000)failures=0
+                retry=true
+                delay(Policy.backoff(failures++))
             }
-            watchJob = null
+            if(generation==epoch)watchJob = null
         }
     }
 
@@ -246,6 +331,8 @@ class LogcatWatcher : Service() {
         )
         val status = SnapClient.status()
         val (title, text, tapIntent) = when {
+            state == State.Sleeping -> Triple("SnapPlus · 休眠中","解锁后自动恢复监听",Intent(this,MainActivity::class.java))
+            state == State.Active && keysOnly -> Triple("SnapPlus · 仅按键","极致省电 · 仅监听截屏组合键",Intent(this,MainActivity::class.java))
             state == State.Active ->
                 Triple(getString(R.string.watcher_active_title), getString(R.string.watcher_active_text), Intent(this, MainActivity::class.java))
             status == SnapClient.Status.NeedsPermission ->
@@ -271,7 +358,7 @@ class LogcatWatcher : Service() {
             .build()
     }
 
-    enum class State { Off, Waiting, Active }
+    enum class State { Off, Waiting, Sleeping, Active }
 
     companion object {
         private const val TAG = "SecureSnap"
@@ -302,15 +389,21 @@ class LogcatWatcher : Service() {
             private set
 
         val running get() = state != State.Off
+        private val serial=Mutex()
+        private val cleanup=CoroutineScope(Dispatchers.IO+SupervisorJob())
+        var keysOnly by mutableStateOf(false)
+            private set
+        fun powerChanged(){instance?.refresh()}
 
         private fun setState(service: LogcatWatcher, new: State) {
             if (state == new) return
+            PowerStats.checkpoint(service,next=new)
             state = new
             Diagnostics.log(service, "watcher $new")
             service.getSystemService(NotificationManager::class.java).let {
                 if (new != State.Off) it.notify(NOTIFICATION_ID, service.buildNotification())
             }
-            WatcherTileService.refresh(service)
+            WatcherTileService.refresh()
             WatcherWidget.refresh(service)
         }
 
@@ -320,7 +413,7 @@ class LogcatWatcher : Service() {
 
         private fun setEnabled(context: Context, enabled: Boolean) {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ENABLED, enabled).apply()
-            WatcherTileService.refresh(context)
+            WatcherTileService.refresh()
             WatcherWidget.refresh(context)
         }
 
@@ -330,25 +423,45 @@ class LogcatWatcher : Service() {
         }
 
         fun stop(context: Context) {
+            recoveredAt=-10000L
             setEnabled(context, false)
             context.stopService(Intent(context, LogcatWatcher::class.java))
         }
 
         private var instance: LogcatWatcher? = null
+        private var recoveredAt=-10000L
+        private var attemptedAt=-10000L
+        internal fun interrupted(c:Context)=isEnabled(c) && instance==null
+        // A tile can be rebound in a fresh process after the ROM discarded the task.
+        // Only restore an enabled foreground notification. Never schedule background relaunches.
+        internal fun panelVisible(c:Context) {
+            if(!interrupted(c))return
+            val now=SystemClock.elapsedRealtime()
+            if(now-attemptedAt<4000L || !c.getSystemService(PowerManager::class.java).isInteractive)return
+            if(c.getSystemService(KeyguardManager::class.java).isKeyguardLocked)return
+            attemptedAt=now
+            val last=runCatching{c.getSystemService(android.app.ActivityManager::class.java)
+                .getHistoricalProcessExitReasons(c.packageName,0,1).firstOrNull()?.reason}.getOrNull()
+            if(last==android.app.ApplicationExitInfo.REASON_USER_REQUESTED ||
+                last==android.app.ApplicationExitInfo.REASON_USER_STOPPED)return
+            if(resumeIfEnabled(c))recoveredAt=now
+        }
 
         /** The user switched between our own helper and Shizuku. */
         fun accessChanged() {
             val watcher = instance ?: return
             // Start over: the running job may still be waiting for an answer from the way just left.
-            watcher.watchJob?.cancel()
-            watcher.watchJob = null
+            watcher.suspendReader()
             setState(watcher, State.Waiting)
             watcher.refresh()
         }
 
         /** After a reboot or app update: brings the watcher back only if the user left it on. */
-        fun resumeIfEnabled(context: Context) {
-            if (isEnabled(context)) context.startForegroundService(Intent(context, LogcatWatcher::class.java))
+        fun resumeIfEnabled(context: Context):Boolean {
+            if(!isEnabled(context))return false
+            return runCatching{
+                context.startForegroundService(Intent(context, LogcatWatcher::class.java))!=null
+            }.getOrDefault(false)
         }
 
         /**
@@ -357,10 +470,17 @@ class LogcatWatcher : Service() {
          */
         fun toggle(context: Context): Intent? {
             if (isEnabled(context)) {
-                stop(context)
+                if(interrupted(context)){
+                    recoveredAt=-10000L
+                    if(!resumeIfEnabled(context))return Intent(context,MainActivity::class.java)
+                }else if(SystemClock.elapsedRealtime()-recoveredAt<2500L){
+                    // A tap on the old tile during a cold rebind should not undo that recovery.
+                    recoveredAt=-10000L
+                    android.widget.Toast.makeText(context,"已恢复监听服务",android.widget.Toast.LENGTH_SHORT).show()
+                }else stop(context)
                 return null
             }
-            start(context)
+            if(runCatching{start(context)}.isFailure)return Intent(context,MainActivity::class.java)
             return when (SnapClient.status()) {
                 SnapClient.Status.NotRunning -> HelperAccess.fixIntent(context)
                 SnapClient.Status.NeedsPermission -> Intent(context, MainActivity::class.java)
