@@ -1,0 +1,33 @@
+# Local credentials and signing
+_working/
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+*.token
+*token*.txt
+*.env
+.env.*
+local.properties
+keystore.properties
+*-keystore.properties
+signing.properties
+secrets.properties
+
+# Gradle, IDE and Android outputs
+.gradle/
+.kotlin/
+.idea/
+*.iml
+build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.apks
+*.log
+.DS_Store
+Thumbs.db
