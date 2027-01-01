@@ -71,7 +71,8 @@ class PinTileService:TileService(){
     private fun open(){
         if(Build.VERSION.SDK_INT>=34)startActivityAndCollapse(pinIntent(this))
         else{
-            @Suppress("DEPRECATION")
+            // Only Android 12 and 13 reach this branch. The PendingIntent overload requires API 34.
+            @Suppress("DEPRECATION", "StartActivityAndCollapseDeprecated")
             startActivityAndCollapse(launchPin(this))
         }
     }

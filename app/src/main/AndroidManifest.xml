@@ -12,6 +12,7 @@
 
     <!-- Lets Secure Snap see which app a log line came from, and find the Shizuku app or a fork of it -->
     <queries>
+        <package android:name="dev.flowplus.onekey" />
         <package android:name="com.oplus.screenshot" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
@@ -37,6 +38,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Explicit requests only. Caller package, UID and signer checked before dispatch. -->
+        <activity android:name=".CloverActionActivity" android:exported="true"
+            android:excludeFromRecents="true" android:noHistory="true"
+            android:taskAffinity="" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <activity
             android:name=".SnapActivity"

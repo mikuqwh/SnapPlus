@@ -134,7 +134,7 @@ internal fun PlusApp(refreshKey:Int,theme:ThemeMode,onTheme:(ThemeMode)->Unit,on
         }.onFailure {go(3);a.tell("请在设置里选择授权方式")}
     }
     fun notifyPermission(){
-        if(Build.VERSION.SDK_INT>=33 && a.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=0 &&
+        if(Build.VERSION.SDK_INT>=33 && a.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED &&
             !p.getBoolean("asked",false)){
             p.edit().putBoolean("asked",true).apply()
             a.requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),5)

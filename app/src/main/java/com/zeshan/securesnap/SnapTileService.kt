@@ -84,7 +84,8 @@ class SnapTileService : TileService() {
             startActivityAndCollapse(PendingIntent.getActivity(this,mode.ordinal,action,
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
         }else{
-            @Suppress("DEPRECATION")
+            // Only Android 12 and 13 reach this branch. The PendingIntent overload requires API 34.
+            @Suppress("DEPRECATION", "StartActivityAndCollapseDeprecated")
             startActivityAndCollapse(action)
         }
     }
