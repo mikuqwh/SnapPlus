@@ -33,6 +33,7 @@ class CloverActionActivity : Activity() {
             return
         }
         val mode = when (intent.action) {
+            "app.mikun.snapplus.clover.PIN_LATEST", "app.mikun.snapplus.clover.PIN_PICKER" -> null
             "app.mikun.snapplus.clover.SHOT" -> CaptureMode.SHOT
             "app.mikun.snapplus.clover.LONG" -> CaptureMode.LONG
             "app.mikun.snapplus.clover.VIDEO" -> CaptureMode.VIDEO
@@ -55,6 +56,31 @@ class CloverActionActivity : Activity() {
         if (LongScroll.running || RegionPin.active) {
             notifyUser(app, "请先完成当前长截屏或贴图")
             finish()
+            return
+        }
+        if (mode == null) {
+            if (intent.action == "app.mikun.snapplus.clover.PIN_PICKER") {
+                runCatching { startActivity(launchPin(this)) }.onFailure { notifyUser(app, "无法打开自定义贴图") }
+                finish()
+                return
+            }
+            if (!LatestPin.enabled(app) || !android.provider.Settings.canDrawOverlays(app)) {
+                notifyUser(app, "请允许 SnapPlus 悬浮窗，并在「快捷 → 四叶键贴最新图片」开启照片权限")
+                finish()
+                return
+            }
+            scope.launch {
+                val result = withContext(Dispatchers.IO) { runCatching { LatestPin.find(app) } }
+                if (unlocked(app) && LatestPin.enabled(app) && !RegionPin.active && !LongScroll.running) {
+                    val uri = result.getOrNull()
+                    when {
+                        result.isFailure -> notifyUser(app, "读取相册失败，请检查照片权限")
+                        uri == null -> notifyUser(app, "本地相册暂无图片")
+                        else -> PicturePin.pin(app, uri)
+                    }
+                }
+                finish()
+            }
             return
         }
         // Wait briefly for a cold helper, never wait for permission or trigger a delayed retry.

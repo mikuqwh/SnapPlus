@@ -38,7 +38,7 @@ import kotlin.system.exitProcess
 class RecorderService : IRecorderService.Stub() {
 
     @Volatile private var phase = "idle"
-    @Volatile private var startedAt = 0L
+    @Volatile private var clock = RecordingClock(0)
     @Volatile private var endedAt = 0L
     @Volatile private var frames = 0
     @Volatile private var fps = 0
@@ -72,7 +72,7 @@ class RecorderService : IRecorderService.Stub() {
         frames = 0
         reason = ""
         detail = ""
-        startedAt = SystemClock.elapsedRealtime()
+        clock = RecordingClock(SystemClock.elapsedRealtime())
         endedAt = 0L
         phase = "recording"
         val latch = CountDownLatch(1)
@@ -83,9 +83,14 @@ class RecorderService : IRecorderService.Stub() {
 
     override fun stop() = askStop("user")
 
-    override fun status(): String {
-        val elapsed = if (startedAt == 0L) 0L else (if (endedAt != 0L) endedAt else SystemClock.elapsedRealtime()) - startedAt
-        return "$phase|$elapsed|$frames|$fps|$reason|$lowestMb|$detail"
+    @Synchronized override fun setPaused(paused:Boolean) {
+        if (phase=="recording" && !stopAsked) clock.pause(paused,SystemClock.elapsedRealtime())
+    }
+
+    @Synchronized override fun status(): String {
+        val elapsed = if (phase=="idle") 0L else clock.elapsed(if (endedAt != 0L) endedAt else SystemClock.elapsedRealtime())
+        val state = if (phase=="recording" && clock.ticket()<0) "paused" else phase
+        return "$state|$elapsed|$frames|$fps|$reason|$lowestMb|$detail"
     }
 
     /** The first reason wins. */
@@ -109,9 +114,9 @@ class RecorderService : IRecorderService.Stub() {
         try {
             exemptHiddenApis()
             val screen = Screen()
-            record(screen, output, maxSeconds) { shot ->
+            record(screen, output, maxSeconds) { shot, pts ->
                 val target = encoder ?: Encoder(output, shot.buffer.width, shot.buffer.height, fps).also { encoder = it }
-                target.draw(shot)
+                target.draw(shot,pts)
             }
         } catch (e: Refused) {
             note(e)
@@ -140,16 +145,22 @@ class RecorderService : IRecorderService.Stub() {
         }
     }
 
-    private fun record(screen: Screen, file: ParcelFileDescriptor, maxSeconds: Int, draw: (Shot) -> Unit) {
+    private fun record(screen: Screen, file: ParcelFileDescriptor, maxSeconds: Int, draw: (Shot,Long) -> Unit) {
         val storage = StorageCheck(file)
         val memory = MemoryGuard()
         var nextDue = System.nanoTime()
         var failures = 0
         while (!stopAsked) {
             val now = SystemClock.elapsedRealtime()
-            if (now - startedAt >= maxSeconds * 1000L) {
+            if (clock.elapsed(now) >= maxSeconds * 1000L) {
                 askStop("limit")
                 break
+            }
+            val ticket=clock.ticket()
+            if(ticket<0) {
+                Thread.sleep(60)
+                nextDue=System.nanoTime()
+                continue
             }
             storage.check(now)
             memory.check(now)
@@ -182,7 +193,8 @@ class RecorderService : IRecorderService.Stub() {
                     askStop("protected")
                     break
                 }
-                draw(shot)
+                val pts=clock.sampleUs(ticket,SystemClock.elapsedRealtime()) ?: continue
+                draw(shot,pts)
                 frames++
             } finally {
                 shot.buffer.close()
@@ -485,6 +497,7 @@ class RecorderService : IRecorderService.Stub() {
         private val width: Int
         private val height: Int
         private val target = Rect()
+        private val timestamps = java.util.concurrent.ConcurrentLinkedQueue<Long>()
         private val drain: Thread
         @Volatile private var abandoned = false
         @Volatile private var muxing = false
@@ -526,7 +539,7 @@ class RecorderService : IRecorderService.Stub() {
             drain = thread(name = "recorder-drain", isDaemon = true) { drainLoop() }
         }
 
-        fun draw(shot: Shot) {
+        fun draw(shot: Shot,pts:Long) {
             error?.let { throw IllegalStateException("The video encoder failed: $it") }
             val bitmap = Bitmap.wrapHardwareBuffer(shot.buffer, shot.colorSpace)
                 ?: throw IllegalStateException("Could not wrap the picture")
@@ -544,6 +557,7 @@ class RecorderService : IRecorderService.Stub() {
                     canvas.drawColor(Color.BLACK)
                     canvas.drawBitmap(bitmap, null, target, null)
                 } finally {
+                    timestamps.add(pts)
                     surface.unlockCanvasAndPost(canvas)
                 }
             } finally {
@@ -555,6 +569,7 @@ class RecorderService : IRecorderService.Stub() {
             try {
                 val info = MediaCodec.BufferInfo()
                 var track = -1
+                var lastPts = -1L
                 while (!abandoned) {
                     val index = codec.dequeueOutputBuffer(info, 100_000)
                     if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
@@ -564,6 +579,8 @@ class RecorderService : IRecorderService.Stub() {
                     } else if (index >= 0) {
                         val data = codec.getOutputBuffer(index)!!
                         if (info.size > 0 && muxing && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+                            lastPts=maxOf(lastPts+1, timestamps.poll() ?: lastPts+1)
+                            info.presentationTimeUs=lastPts
                             muxer.writeSampleData(track, data, info)
                             written++
                         }

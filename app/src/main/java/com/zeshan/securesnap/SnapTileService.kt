@@ -12,7 +12,7 @@ import android.widget.Toast
 
 internal enum class CaptureMode(val title:String, val icon:Int, val art:Art, val detail:String) {
     SHOT("截屏",R.drawable.ic_plus_capture,Art.Scan,"收起控制中心，保存一张截图"),
-    LONG("长截屏",R.drawable.ic_long_capture,Art.Scroll,"截取首屏，再手动滚动接图"),
+    LONG("长截屏",R.drawable.ic_long_capture,Art.Scroll,"框选正文，手动上滑停稳后自动拼接"),
     VIDEO("录屏",R.drawable.ic_record,Art.Video,"倒计时后开始，再点磁贴停止");
 
     fun save(c:Context){
@@ -39,7 +39,7 @@ class SnapTileService : TileService() {
         qsTile?.apply {
             label=when(current){
                 is Recorder.State.Countdown -> "取消录屏"
-                is Recorder.State.Recording -> "停止录屏"
+                is Recorder.State.Recording -> if(current.paused) "已暂停 · 停止保存" else "停止录屏"
                 Recorder.State.Finishing -> "保存中"
                 else -> mode.title
             }

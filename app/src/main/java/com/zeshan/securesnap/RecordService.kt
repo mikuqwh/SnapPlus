@@ -56,6 +56,24 @@ class RecordService : Service() {
     private var lastStartId = 0
     private var destroyed = false
     private var countingDown = false
+    private var session=android.os.SystemClock.elapsedRealtime().toInt()
+    private var elapsedMs=0L
+    private var activeLink:Helper?=null
+    private var changing=false
+
+    fun pause(paused:Boolean) {
+        val service=activeLink?.service ?: return
+        val state=Recorder.state as? Recorder.State.Recording ?: return
+        if(changing || stopRequest!=null || state.paused==paused)return
+        changing=true
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { service.setPaused(paused) }
+            } catch (_:Exception) {
+                Toast.makeText(this@RecordService,"暂停或继续失败，请检查录屏服务",Toast.LENGTH_SHORT).show()
+            } finally { changing=false }
+        }
+    }
     /** Why the app itself asked to stop ("user" or "screen_off"), or null. */
     private var stopRequest: String? = null
 
@@ -80,7 +98,14 @@ class RecordService : Service() {
         startForeground(ONGOING_ID, ongoing(currentText()), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         val running = job?.isActive == true
         when {
-            intent?.action == ACTION_STOP -> if (running) requestStop("user") else finishService()
+            intent?.action != null -> {
+                if(!running)finishService()
+                else if(intent.getIntExtra("session",0)==session) when(intent.action) {
+                    ACTION_STOP -> requestStop("user")
+                    ACTION_PAUSE -> pause(true)
+                    ACTION_RESUME -> pause(false)
+                }
+            }
             running -> Unit
             intent == null || Recorder.cancelRequested || Recorder.state !is Recorder.State.Countdown -> {
                 Recorder.update(this, Recorder.State.Idle)
@@ -88,6 +113,7 @@ class RecordService : Service() {
             }
             else -> {
                 stopRequest = null
+                session++
                 countingDown = true
                 job = scope.launch { record() }
             }
@@ -138,7 +164,8 @@ class RecordService : Service() {
                 Diagnostics.log(this, "record start fps=$fps")
                 withContext(Dispatchers.IO) { service.start(descriptor, fps, Recorder.MAX_SECONDS) }
                 started = true
-                follow(link) { status = it }
+                activeLink=link
+                try { follow(link) { status = it } } finally { activeLink=null }
             }
         } catch (e: TimeoutCancellationException) {
             failure = getString(HelperAccess.text(R.string.rec_error_connect))
@@ -178,9 +205,11 @@ class RecordService : Service() {
                 notifyOngoing(getString(R.string.rec_saving))
             } else if (stopRequest == null) {
                 val seconds = (status.elapsedMs / 1000).toInt()
-                if (seconds != shown) {
+                val paused=status.phase=="paused"
+                if (seconds != shown || (Recorder.state as? Recorder.State.Recording)?.paused != paused) {
+                    elapsedMs=status.elapsedMs
                     shown = seconds
-                    Recorder.update(this, Recorder.State.Recording(seconds))
+                    Recorder.update(this, Recorder.State.Recording(seconds,paused))
                     notifyOngoing(getString(R.string.rec_recording, clock(seconds), clock(Recorder.MAX_SECONDS)))
                 }
             }
@@ -272,7 +301,7 @@ class RecordService : Service() {
             }
             var text = getString(R.string.rec_saved, CaptureStore.videoLocationLabel(this), saved.name)
             if (early != null) text += " " + getString(early)
-            showResult(applicationContext, getString(R.string.rec_saved_title), text)
+            showResult(applicationContext, getString(R.string.rec_saved_title), text, saved.uri)
         } catch (e: Exception) {
             Log.e(TAG, "saving the recording failed", e)
             Diagnostics.log(this, "record save failed: ${e.javaClass.simpleName} ${e.message}")
@@ -341,19 +370,30 @@ class RecordService : Service() {
     }
 
     private fun ongoing(text: String): Notification {
-        val stop = PendingIntent.getService(
-            this, 0,
-            Intent(this, RecordService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
+        fun command(action:String)=PendingIntent.getService(this,session,
+            Intent(this,RecordService::class.java).setAction(action).putExtra("session",session),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val status=Recorder.state
+        val rec=status as? Recorder.State.Recording
         val builder = Notification.Builder(this, CHANNEL_ONGOING)
             .setSmallIcon(R.drawable.ic_record)
-            .setContentTitle(text)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
+            .setContentTitle(if(rec==null) text else if(rec.paused) "录屏已暂停 · "+clock(rec.seconds) else "正在录屏")
+            .setOnlyAlertOnce(true).setOngoing(true)
             .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
-        if (Recorder.state != Recorder.State.Finishing) {
-            builder.addAction(Notification.Action.Builder(null, getString(R.string.rec_stop), stop).build())
+        if(rec!=null) {
+            val pause=command(if(rec.paused) ACTION_RESUME else ACTION_PAUSE)
+            builder.setContentText(if(rec.paused)"计时已暂停" else "最长 "+clock(Recorder.MAX_SECONDS)+" · 无声视频")
+                .setWhen(System.currentTimeMillis()-elapsedMs)
+                .setUsesChronometer(!rec.paused).setShowWhen(!rec.paused)
+                .addAction(Notification.Action.Builder(null,if(rec.paused)"继续" else "暂停",pause).build())
+            if(android.os.Build.VERSION.SDK_INT>=36){
+                builder.addExtras(android.os.Bundle().apply{putBoolean("android.requestPromotedOngoing",true)})
+                builder.setShortCriticalText(if(rec.paused)"已暂停" else clock(rec.seconds))
+            }
+        }
+        if (status != Recorder.State.Finishing && status != Recorder.State.Idle) {
+            builder.addAction(Notification.Action.Builder(null,
+                if(status is Recorder.State.Countdown)"取消" else "结束保存",command(ACTION_STOP)).build())
         }
         return builder.build()
     }
@@ -372,6 +412,8 @@ class RecordService : Service() {
 
     companion object {
         private const val TAG = "SecureSnap"
+        private const val ACTION_PAUSE="app.mikun.snapplus.PAUSE"
+        private const val ACTION_RESUME="app.mikun.snapplus.RESUME"
         private const val ACTION_STOP = "com.zeshan.securesnap.STOP_RECORDING"
         private const val CHANNEL_ONGOING = "recording"
         private const val CHANNEL_RESULT = "recording_result"
@@ -400,7 +442,7 @@ class RecordService : Service() {
         fun showFailure(context: Context, message: String) =
             showResult(context, context.getString(R.string.rec_failed_title), message)
 
-        private fun showResult(context: Context, title: String, text: String) {
+        private fun showResult(context: Context, title: String, text: String, uri:android.net.Uri?=null) {
             val nm = context.getSystemService(NotificationManager::class.java)
             if (!nm.areNotificationsEnabled()) {
                 Toast.makeText(context, text, Toast.LENGTH_LONG).show()
@@ -419,6 +461,20 @@ class RecordService : Service() {
                 .setStyle(Notification.BigTextStyle().bigText(text))
                 .setVisibility(Notification.VISIBILITY_SECRET)
                 .setContentIntent(open)
+                .apply {
+                    if(uri!=null) {
+                        val view=Intent(Intent.ACTION_VIEW).setDataAndType(uri,"video/mp4")
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        val share=Intent(Intent.ACTION_SEND).setType("video/mp4")
+                            .putExtra(Intent.EXTRA_STREAM,uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        fun target(id:Int,i:Intent)=PendingIntent.getActivity(context,id,i,
+                            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                        val show=target(12,Intent.createChooser(view,"查看录屏"))
+                        setContentIntent(show)
+                        addAction(Notification.Action.Builder(null,"查看",show).build())
+                        addAction(Notification.Action.Builder(null,"分享",target(13,Intent.createChooser(share,"分享录屏"))).build())
+                    }
+                }
                 .setAutoCancel(true)
                 .build()
             nm.notify(RESULT_ID, notification)

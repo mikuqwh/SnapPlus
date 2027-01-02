@@ -271,10 +271,11 @@ internal fun PlusApp(refreshKey:Int,theme:ThemeMode,onTheme:(ThemeMode)->Unit,on
                                     }
                                     Panel(pad=14){Entry(Art.Bolt,"运行与功耗",policy.mode.title+" · 查看今日统计"){powerPage=true}}
                                     Panel(pad=16) {
-                                        Entry(Art.Photo,"截图小窗",if(allowed)"拖动贴图，向左滑动关闭预览" else "开启后可预览、贴图和分享",allowed && preview,::flipPreview)
+                                        Entry(Art.Photo,"截图小窗",if(allowed)"轻点或拖动固定，拉底条缩放，快速上划关闭" else "开启后可预览、贴图和分享",allowed && preview,::flipPreview)
                                         HorizontalDivider(Modifier.padding(vertical=5.dp),color=palette.surfaceVariant)
                                         ToolbarSettings()
-                                        Entry(Art.Crop,"截取区域贴图","返回上一屏框选，或长按小窗贴图键",click=::region)
+                                        LatestPinSettings()
+                                        Entry(Art.Crop,"截取区域贴图","返回上一屏，框选要贴到屏幕上的区域",click=::region)
                                         Entry(Art.Folder,"从相册贴图","也可在相册中分享给 SnapPlus"){pick()}
                                     }
                                     Panel {

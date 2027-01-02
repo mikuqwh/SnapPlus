@@ -32,7 +32,7 @@ import androidx.compose.ui.unit.dp
     },confirmButton={TextButton(onClick=close){Text("取消")}})
 }
 
-private fun launchPin(c:Context)=Intent(c,PinShortcutActivity::class.java)
+internal fun launchPin(c:Context)=Intent(c,PinShortcutActivity::class.java)
     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
 private fun pinIntent(c:Context)=PendingIntent.getActivity(c,403,launchPin(c),PendingIntent.FLAG_IMMUTABLE)
 

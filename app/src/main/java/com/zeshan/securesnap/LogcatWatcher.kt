@@ -57,9 +57,31 @@ class LogcatWatcher : Service() {
     private val pm by lazy{getSystemService(PowerManager::class.java)}
     private val keyguard by lazy{getSystemService(KeyguardManager::class.java)}
     private fun desired()=PowerPrefs.read(this).plan(pm.isInteractive,keyguard.isKeyguardLocked,pm.isPowerSaveMode)
+    // USER_PRESENT can precede the keyguard's final state, or be omitted by the ROM.
+    // Reconcile only while sleeping and interactive. Never wake the device to poll.
+    private var wakeCheck: Job? = null
+    private fun reconcileWake() {
+        wakeCheck?.cancel()
+        wakeCheck = null
+        if (!pm.isInteractive || !listening || state != State.Sleeping) return
+        wakeCheck = scope.launch {
+            var attempt = 0
+            while (isActive && listening && isEnabled(this@LogcatWatcher) && state == State.Sleeping) {
+                delay(when (attempt++) { 0 -> 200L; 1 -> 500L; 2 -> 1000L; else -> 2500L })
+                if (!pm.isInteractive) break
+                if (desired() != WatchPlan.SLEEP) {
+                    refresh()
+                    break
+                }
+            }
+        }
+    }
     private val powerReceiver=object:BroadcastReceiver(){
         override fun onReceive(c:Context,i:Intent){
-            if(i.action==Intent.ACTION_SCREEN_OFF)shotJob?.cancel()
+            if (i.action == Intent.ACTION_SCREEN_OFF) {
+                wakeCheck?.cancel()
+                shotJob?.cancel()
+            }
             refresh()
         }
     }
@@ -102,6 +124,10 @@ class LogcatWatcher : Service() {
         return START_STICKY
     }
 
+    override fun dump(fd: java.io.FileDescriptor, writer: java.io.PrintWriter, args: Array<out String>) {
+        writer.println("watch=$state plan=$plan reader=${watchJob?.isActive==true} interactive=${pm.isInteractive} locked=${keyguard.isKeyguardLocked} retry=${wakeCheck?.isActive==true}")
+    }
+
     override fun onTaskRemoved(rootIntent:Intent?){
         PowerStats.checkpoint(this)
         super.onTaskRemoved(rootIntent)
@@ -139,8 +165,11 @@ class LogcatWatcher : Service() {
             val target=if(next==WatchPlan.SLEEP) State.Sleeping else State.Waiting
             if(watchJob!=null)suspendReader()
             setState(this,target)
+            reconcileWake()
             return
         }
+        wakeCheck?.cancel()
+        wakeCheck=null
         if(plan==next && watchJob?.isActive==true)return
         suspendReader()
         plan=next
@@ -435,6 +464,7 @@ class LogcatWatcher : Service() {
         // A tile can be rebound in a fresh process after the ROM discarded the task.
         // Only restore an enabled foreground notification. Never schedule background relaunches.
         internal fun panelVisible(c:Context) {
+            instance?.let { it.refresh(); return }
             if(!interrupted(c))return
             val now=SystemClock.elapsedRealtime()
             if(now-attemptedAt<4000L || !c.getSystemService(PowerManager::class.java).isInteractive)return

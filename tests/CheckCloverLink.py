@@ -8,7 +8,8 @@ SNAP = "app.mikun.snapplus"
 KEY = "dev.flowplus.onekey"
 BRIDGE = "com.zeshan.securesnap.CloverActionActivity"
 PREFIX = SNAP + ".clover."
-MODES = {"SNAP_TILE": "DEFAULT", "SNAP_SHOT": "SHOT", "SNAP_LONG": "LONG", "SNAP_VIDEO": "VIDEO"}
+MODES = {"SNAP_TILE": "DEFAULT", "SNAP_SHOT": "SHOT", "SNAP_LONG": "LONG", "SNAP_VIDEO": "VIDEO",
+         "SNAP_PIN_LATEST": "PIN_LATEST", "SNAP_PIN_PICKER": "PIN_PICKER"}
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 errors = []
 
@@ -42,6 +43,8 @@ code = read(root / "app/src/main/java/com/zeshan/securesnap/CloverActionActivity
 for word in (KEY, "launchedFromPackage", "launchedFromUid", "hasSigningCertificate", "isKeyguardLocked",
              '"receipt"', "send(1, null)"):
     check(word in code, "review SnapPlus caller/receipt contract: " + word)
+check(any(e.get(ANDROID + "name") == PREFIX + "PIN_API" and e.get(ANDROID + "value") == "1"
+          for e in entry.findall("meta-data")), "pin bridge capability missing")
 for mode in MODES.values():
     check('"' + PREFIX + mode + '"' in code, "missing action: " + mode)
 

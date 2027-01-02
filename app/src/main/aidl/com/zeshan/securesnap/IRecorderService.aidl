@@ -13,4 +13,5 @@ interface IRecorderService {
     // "phase|elapsedMs|frames|fps|reason|lowestMemoryMb|detail"
     // phase is idle, recording, finishing, done or failed.
     String status() = 4;
+    void setPaused(boolean paused) = 5;
 }

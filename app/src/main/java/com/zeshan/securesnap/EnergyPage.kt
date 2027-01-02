@@ -62,6 +62,12 @@ internal data class BatteryFlags(val saver:Boolean=false,val low:Boolean=false)
         Recorder.setFps(c,VideoPreset.entries[it].fps)
     }
     Text(quality.description,Modifier.padding(top=9.dp),fontSize=13.sp,color=palette.onSurfaceVariant)
+    Text("无声录屏最长 120 秒，暂停不计时。请允许通知。在支持的 ColorOS 机型上，打开「流体云显示实时活动」即可尝试显示录屏状态。",Modifier.padding(top=6.dp),fontSize=13.sp,color=palette.onSurfaceVariant)
+    TextButton(onClick={
+        runCatching{c.startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,c.packageName))}
+            .onFailure{android.widget.Toast.makeText(c,"请在系统设置中打开 SnapPlus 的通知管理",android.widget.Toast.LENGTH_SHORT).show()}
+    }){Text("录屏通知与流体云设置")}
     if(Recorder.state!=Recorder.State.Idle)Text("下次录屏时生效",fontSize=12.sp,color=palette.primary)
 }
 

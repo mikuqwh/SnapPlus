@@ -54,6 +54,10 @@ internal object Take {
                 if (SnapClient.status()!=SnapClient.Status.Ready) {
                     Toast.makeText(c,"请先在 SnapPlus 完成授权",Toast.LENGTH_SHORT).show()
                 } else {
+                    if(scroll && runCatching{SnapClient.scrollOwner(c)}.isFailure){
+                        Toast.makeText(c,"无法确认页面或内容受保护，未开始长截屏",Toast.LENGTH_LONG).show()
+                        return@launch
+                    }
                     val result = SnapClient.snap(c,source)
                     if (result.uri!=null && PlusPrefs.prefs(c).getBoolean("vibrate",true)) {
                         c.getSystemService(VibratorManager::class.java).defaultVibrator.vibrate(

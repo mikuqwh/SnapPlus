@@ -2,11 +2,16 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- Optional, on-demand CloverKey action. Manual photo picker still works without this. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+
     <!-- Only for the update check (UpdateChecker) -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
@@ -42,7 +47,9 @@
         <!-- Explicit requests only. Caller package, UID and signer checked before dispatch. -->
         <activity android:name=".CloverActionActivity" android:exported="true"
             android:excludeFromRecents="true" android:noHistory="true"
-            android:taskAffinity="" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+            android:taskAffinity="" android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <meta-data android:name="app.mikun.snapplus.clover.PIN_API" android:value="1" />
+        </activity>
 
         <activity
             android:name=".SnapActivity"

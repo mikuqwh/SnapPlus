@@ -151,7 +151,7 @@ internal object RegionPin {
     }
 
     /** Bounds live in source pixels. Fitting the frame or rotating does not move the selection. */
-    private class Selection(c:Context,val frame:Bitmap,val update:(Rect?)->Unit):View(c){
+    internal class Selection(c:Context,val frame:Bitmap,val update:(Rect?)->Unit):View(c){
         val d=resources.displayMetrics.density
         val bounds=RectF()
         val box=RectF()
@@ -187,8 +187,27 @@ internal object RegionPin {
                 brush.color=Color.WHITE;canvas.drawCircle(x,y,4.5f*d,brush)
             }
         }
+        private var multi=false
+        private val pinch=ScaleGestureDetector(c,object:ScaleGestureDetector.SimpleOnScaleGestureListener(){
+            override fun onScale(detector:ScaleGestureDetector):Boolean{
+                if(box.isEmpty)return false
+                val factor=detector.scaleFactor.coerceIn(.6f,1.6f)
+                val w=(box.width()/factor).coerceIn(min(12f,frame.width.toFloat()),frame.width.toFloat())
+                val h=(box.height()/factor).coerceIn(min(12f,frame.height.toFloat()),frame.height.toFloat())
+                val u=((detector.focusX-bounds.left)/ratio-box.left).div(box.width()).coerceIn(0f,1f)
+                val v=((detector.focusY-bounds.top)/ratio-box.top).div(box.height()).coerceIn(0f,1f)
+                val l=(box.left+(box.width()-w)*u).coerceIn(0f,frame.width-w)
+                val t=(box.top+(box.height()-h)*v).coerceIn(0f,frame.height-h)
+                box.set(l,t,l+w,t+h);update(selected());invalidate()
+                return true
+            }
+        }).apply{isQuickScaleEnabled=false}
         override fun onTouchEvent(e:MotionEvent):Boolean{
-            if(!isEnabled || e.pointerCount!=1)return true
+            if(!isEnabled)return true
+            if(e.actionMasked==MotionEvent.ACTION_DOWN)multi=false
+            if(e.pointerCount>1)multi=true
+            pinch.onTouchEvent(e)
+            if(multi)return true
             val x=((e.x-bounds.left)/ratio).coerceIn(0f,frame.width.toFloat())
             val y=((e.y-bounds.top)/ratio).coerceIn(0f,frame.height.toFloat())
             when(e.actionMasked){

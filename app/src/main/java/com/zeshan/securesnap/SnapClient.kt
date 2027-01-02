@@ -122,6 +122,16 @@ object SnapClient {
 
     /** Captures the screen and saves it to the selected location. Returns a message for the user. */
     private val shots = Mutex()
+    internal suspend fun scrollOwner(context:Context):String=withContext(Dispatchers.IO) {
+        val info=connect(context).inspectScreen().substringBefore('\n')
+        check(info.startsWith("secure=false ") && "ownerSecure=false" in info && "focus=panel" !in info){
+            "受保护或无法确认的页面，已停止采集"
+        }
+        val pkg=info.substringAfter(" app=","")
+        check(pkg.isNotBlank() && pkg!="unknown" && pkg!="com.android.systemui"){"请回到原应用再试"}
+        pkg
+    }
+
     /** A user-initiated scroll step uses the same capture connection, without a gallery write. */
     internal suspend fun page(context: Context): android.graphics.Bitmap = shots.withLock {
         check(status()==Status.Ready){"请检查截图服务"}
@@ -138,7 +148,7 @@ object SnapClient {
     suspend fun snap(context: Context, source: String = "watcher", expectedShade:String?=null): SnapResult = shots.withLock {
         withContext(Dispatchers.Main.immediate) {
             if (RegionPin.active) return@withContext SnapResult("请先完成区域贴图")
-            if (LongScroll.running) return@withContext SnapResult("长截屏进行中，请使用接一屏")
+            if (LongScroll.running) return@withContext SnapResult("长截屏进行中，请使用补接")
             if (context.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked)
                 return@withContext SnapResult("请解锁后再截图")
             val hidden = OrbService.visible(false) or PicturePin.hideForShot()

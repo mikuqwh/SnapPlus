@@ -190,7 +190,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // Some phones kill the whole app when it leaves the recent apps; Android then does not restart
         // the watcher, and the switch would say "on" with nothing watching. The user left it on, so resume.
-        if (!LogcatWatcher.running) LogcatWatcher.resumeIfEnabled(this)
+        if (!LogcatWatcher.running) LogcatWatcher.resumeIfEnabled(this) else LogcatWatcher.powerChanged()
         refresh++
     }
 
@@ -244,6 +244,11 @@ internal fun RecordButton(ready: Boolean) {
             fontWeight = FontWeight.SemiBold,
         )
     }
+    if (state is Recorder.State.Recording) {
+        TextButton(onClick={ RecordService.instance?.pause(!state.paused) },modifier=Modifier.fillMaxWidth()) {
+            Text(if(state.paused)"已暂停 · 继续录屏" else "暂停录屏")
+        }
+    }
     if (state == Recorder.State.Idle) {
         val minutes = Recorder.MAX_SECONDS / 60
         Text(
@@ -291,9 +296,9 @@ internal fun HelpDialog(unsupported: Boolean, onDismiss: () -> Unit) {
                 Text(stringResource(HelperAccess.text(R.string.help_step_1)), fontSize = 14.sp)
                 Text(stringResource(R.string.help_step_2), fontSize = 14.sp)
                 Text(stringResource(R.string.help_step_3), fontSize = 14.sp)
-                Text("长截屏时向上滑动约半屏，停稳后点「接一屏」。确认拼接后点「完成」，长图会取代首图。小窗按钮可在快捷页调整。",fontSize=14.sp)
+                Text("长截屏先框选滚动区，每次上滑约半个选区，停稳后自动接图。漏接时点「补接」，接错可撤销。完成后预览，保存会替换首图。",fontSize=14.sp)
                 Text("在快捷页添加 SnapPlus 磁贴，点按执行，长按切换截屏、长截屏或录屏。首页点贴图可选择相册图片。",fontSize=14.sp)
-                Text("开启截图小窗后，轻点贴图或直接拖动预览即可固定。点图切换大小，双指缩放，点 × 关闭。长按图片打开更多操作。图库里可以从相册选图。",fontSize=14.sp)
+                Text("轻点或拖动预览即可固定。拖顶部移动，拖底角调大小，下拉底部横条放大，上推缩小。横条变红后松手关闭，也可快速上划关闭。长图滑动阅读，双击查看全图。点顶部三点 → 更多操作 → 标注，完成只临时保留，存副本会另存新图。在快捷页的「贴图菜单」可增减首层功能并排序。",fontSize=14.sp)
                 Text(
                     stringResource(R.string.triggers_detail),
                     fontSize = 13.sp,
@@ -521,6 +526,16 @@ internal fun RecentCaptures(
             val current=index.coerceIn(0,pages-1)
             val offset=current*12
             val shown=captures.subList(offset,minOf(offset+12,captures.size))
+            val pageIds = shown.map { it.uri.toString() }.toSet()
+            val checked = selected.intersect(pageIds).size
+            if (selecting) {
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                    Text("本页已选 $checked / ${shown.size}", Modifier.weight(1f), fontSize=13.sp)
+                    TextButton(onClick={ selected=togglePage(selected,pageIds) }) {
+                        Text(if(checked==pageIds.size) "取消本页全选" else "全选本页")
+                    }
+                }
+            }
             if(pages>1) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,
                 verticalAlignment=Alignment.CenterVertically){
                 TextButton(onClick={index=current-1},enabled=current>0){Text("上一页")}

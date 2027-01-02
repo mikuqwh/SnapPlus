@@ -15,7 +15,7 @@ object Recorder {
         data object Idle : State
         /** Seconds left before recording starts, so the user can switch apps. */
         data class Countdown(val left: Int) : State
-        data class Recording(val seconds: Int) : State
+        data class Recording(val seconds: Int, val paused:Boolean=false) : State
         /** Stop was asked for; the video file is being finished. */
         data object Finishing : State
     }
@@ -86,7 +86,7 @@ object Recorder {
 
     /** Main thread only. The tile follows when the kind of state changes. */
     internal fun update(context: Context, next: State) {
-        val changed = next::class != state::class
+        val changed = next::class != state::class || (next as? State.Recording)?.paused != (state as? State.Recording)?.paused
         state = next
         if (changed) SnapTileService.refresh()
     }

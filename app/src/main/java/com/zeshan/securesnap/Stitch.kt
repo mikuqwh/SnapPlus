@@ -7,16 +7,11 @@ import java.io.File
 import java.io.OutputStream
 import kotlin.math.*
 
-/** Integer-pixel vertical registration. Fixed headers/footers are absent from most
- * informative rows. Reject uniformly blank or ambiguous overlaps rather than guessing. */
-internal class Stripe(val width:Int,val height:Int,val rows:IntArray) {
-    companion object {
-        const val N=60
-        fun of(bitmap:Bitmap):Stripe{
+        private fun signature(bitmap:Bitmap):Stripe{
             val h=bitmap.height
-            val small=Bitmap.createScaledBitmap(bitmap,N,h,true)
-            val data=IntArray(N*h)
-            small.getPixels(data,0,N,0,0,N,h)
+            val small=Bitmap.createScaledBitmap(bitmap,Stripe.N,h,true)
+            val data=IntArray(Stripe.N*h)
+            small.getPixels(data,0,Stripe.N,0,0,Stripe.N,h)
             if(small!==bitmap)small.recycle()
             for(i in data.indices){
                 val v=data[i]
@@ -24,77 +19,7 @@ internal class Stripe(val width:Int,val height:Int,val rows:IntArray) {
             }
             return Stripe(bitmap.width,h,data)
         }
-    }
-    data class Match(val shift:Int,val seam:Int)
-    private fun delta(y:Int,b:Stripe,z:Int):Int{
-        var total=0
-        val off=y*N;val other=z*N
-        for(i in 2 until N-2) total+=abs(rows[off+i]-b.rows[other+i]).coerceAtMost(90)
-        return total
-    }
-    private fun detail(y:Int):Boolean{
-        val base=y*N
-        var lo=255;var hi=0
-        for(x in 3 until N-3){
-            val t=rows[base+x]
-            if(t<lo)lo=t
-            if(t>hi)hi=t
-            if(hi-lo>18)return true
-        }
-        return false
-    }
-    fun locate(next:Stripe):Match?{
-        if(width!=next.width || height!=next.height || height<200)return null
-        val h=height
-        val changed=BooleanArray(h){y->delta(y,next,y)>100}
-        val changedRows=(h/24 until h-h/30).filter{changed[it]}
-        if(changedRows.size<h/85)return null
-        val low=changedRows[changedRows.size/60]
-        val high=changedRows[changedRows.size-1-changedRows.size/60]
-        val informative=BooleanArray(h){detail(it)}
-        val other=BooleanArray(h){next.detail(it)}
-        val scores=DoubleArray(h)
-        val step=max(2,h/450)
-        val minSpan=max(h/14,60)
-        var best=0
-        for(d in max(12,h/100)..(high-low-minSpan)){
-            var count=0;var good=0;var credit=0.0;var first=-1;var last=-1
-            for(y in low..high-d step step){
-                if(!changed[y] && !changed[y+d])continue
-                if(!other[y] && !informative[y+d])continue
-                val err=delta(y+d,next,y)
-                count++
-                if(err<190){
-                    if(first<0)first=y
-                    last=y
-                    good++
-                    credit+=1.0-err/380.0
-                }
-            }
-            if(good<max(5,h/(step*120)) || last-first<h/40 || good<count*.62)continue
-            val quality=credit/count
-            val score=quality*sqrt(good.toDouble())
-            scores[d]=score
-            if(score>scores[best])best=d
-        }
-        if(best==0)return null
-        if(scores.indices.any { abs(it-best)>max(8,h/125) && scores[it]>.958*scores[best] })return null
-        val from=low+3;val to=high-best-3
-        val mid=(from+to)/2
-        // Prefer a seam away from fixed bars and animations, in a quiet matching band.
-        val band=max(2,h/400)
-        var seam=mid;var cost=Double.MAX_VALUE
-        for(y in from+band..to-band){
-            var err=0
-            for(i in y-band..y+band)err+=delta(i+best,next,i)
-            val cur=err.toDouble() + abs(mid-y)*.6
-            if(cur<cost){cost=cur;seam=y}
-        }
-        return Match(best,seam)
-    }
-}
-
-internal object Pictures {
+    internal object Pictures {
     fun open(c:Context,uri:Uri,maxPixels:Long=20000000L):Bitmap {
         return ImageDecoder.decodeBitmap(ImageDecoder.createSource(c.contentResolver,uri)){ decoder,info,_ ->
             decoder.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
@@ -136,16 +61,43 @@ internal class ScrollBook(private val c:Context,private val original:Uri) {
     private val folder=File(c.cacheDir,"scroll-"+java.util.UUID.randomUUID()).apply{mkdirs()}
     val count get()=pieces.size
     val height get()=pieces.lastOrNull()?.let{it.offset+it.signature.height}?:0
-    fun load(){
-        val b=Pictures.open(c,original)
-        try{append(b)}finally{b.recycle()}
+    private var area:Rect?=null
+    private var sourceWidth=0
+    private var sourceHeight=0
+    fun start(first:Bitmap,rect:Rect){
+        check(count==0)
+        area=Rect(rect)
+        sourceWidth=first.width
+        sourceHeight=first.height
+        append(first)
     }
-    fun append(b:Bitmap) {
-        val sig=Stripe.of(b)
+    fun covers(top:Int,bottom:Int,screen:Int):Boolean {
+        val r=area?:return true
+        return r.bottom.toLong()*screen>top.toLong()*sourceHeight && r.top.toLong()*screen<bottom.toLong()*sourceHeight
+    }
+    fun sample(frame:Bitmap):Stripe{
+        val r=requireNotNull(area)
+        require(frame.width==sourceWidth && frame.height==sourceHeight){"画面大小变化，请恢复原方向"}
+        val part=Bitmap.createBitmap(frame,r.left,r.top,r.width(),r.height())
+        return try{signature(part)}finally{if(part!==frame)part.recycle()}
+    }
+    fun unchanged(sig:Stripe)=pieces.last().signature.similar(sig)
+    fun append(frame:Bitmap){
+        val r=checkNotNull(area)
+        require(frame.width==sourceWidth && frame.height==sourceHeight){"画面大小变化，请恢复原方向"}
+        val cut=Bitmap.createBitmap(frame,r.left,r.top,r.width(),r.height())
+        try{store(cut)}finally{if(cut!==frame)cut.recycle()}
+    }
+    private fun store(b:Bitmap) {
+        val sig=signature(b)
         val prev=pieces.lastOrNull()
         val match=if(prev==null) Stripe.Match(0,0) else {
             require(prev.signature.width==b.width && prev.signature.height==b.height){"尺寸已变化，请恢复原方向"}
-            prev.signature.locate(sig) ?: throw IllegalStateException("未对齐，请回滑一点或换个位置")
+            prev.signature.locate(sig) ?: throw IllegalStateException("重合不足或内容重复，请回滑，保留半屏不同内容")
+        }
+        if(prev!=null){
+            require(match.shift>=max(12,b.height/32)){"移动距离太小，请再滑动一点"}
+            require(pieces.none{it.signature.similar(sig)}){"已采集此处，请向下滚动"}
         }
         val off=(prev?.offset?:0)+match.shift
         require(off+b.height<=35000 && count<24){"长度已达上限，请完成"}
@@ -156,13 +108,14 @@ internal class ScrollBook(private val c:Context,private val original:Uri) {
     fun undo(){
         if(count>1)pieces.removeAt(pieces.lastIndex).file.delete()
     }
-    fun finish():Uri{
-        check(count>1)
+    fun render(preview:Boolean):Bitmap{
+        check(count>=1)
         val w=pieces.first().signature.width
         val budget=(Runtime.getRuntime().maxMemory()/17).coerceIn(7500000L,19500000L)
-        val factor=minOf(1.0,15000.0/height,sqrt(budget.toDouble()/w/height))
+        val factor=if(preview)minOf(1.0,3600.0/height,800.0/w)
+            else minOf(1.0,15000.0/height,sqrt(budget.toDouble()/w/height))
         val out=Bitmap.createBitmap((w*factor).roundToInt(),(height*factor).roundToInt(),Bitmap.Config.ARGB_8888)
-        val fresh=try{
+        try{
             val canvas=Canvas(out)
             val paint=Paint(Paint.FILTER_BITMAP_FLAG)
             pieces.forEach {part->
@@ -171,6 +124,12 @@ internal class ScrollBook(private val c:Context,private val original:Uri) {
                 val dst=Rect(0,(part.cut*factor).roundToInt(),out.width,((part.offset+b.height)*factor).roundToInt())
                 canvas.drawBitmap(b,src,dst,paint);b.recycle()
             }
+            return out
+        }catch(e:Throwable){out.recycle();throw e}
+    }
+    fun finish():Uri{
+        val out=render(false)
+        val fresh=try{
             val target=if(original.authority==c.packageName+".files")CaptureStore.Mode.App else CaptureStore.mode(c).let {
                 if(Pictures.owned(c,original))CaptureStore.Mode.Gallery else it
             }
